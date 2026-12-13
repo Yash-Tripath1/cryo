@@ -9,6 +9,7 @@ __pycache__
 
 web/node_modules
 web/dist
+**/target/
 
 deploy/helm/cryo/values-*.yaml
 docs/_private

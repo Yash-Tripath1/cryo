@@ -1,0 +1,10 @@
+OperationType	expire_snapshots,remove_orphan_files,convert_equality_deletes,convert_deletes,optimize,optimize_manifests,compute_statistics,rewrite_position_deletes,expire_data,migrate_partition_spec,set_table_properties
+EngineType	trino,spark_emr,native,flink
+Mode	light,standard,deep,manifest_only
+PartitionTransform	identity,day,month,year,bucket,unpartitioned,unsupported
+PredicateCapability	basic_comparison,bucket_filter
+Priority	HIGH,MEDIUM,LOW
+Grade	A,B,C,D,F
+CostPrecision	heuristic,metadata,storage_truth
+JobStatus	queued,admitted,running,succeeded,failed,skipped,deferred,partial
+JobStepStatus	started,succeeded,failed,skipped

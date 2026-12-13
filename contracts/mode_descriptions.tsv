@@ -1,0 +1,4 @@
+light	Expires old snapshots and data only. No rewrites.
+standard	Compacts small files and resolves deletes, then expires snapshots.
+deep	Standard plus manifest rewrite and orphan-file cleanup, both gated by thresholds and a per-table cadence.
+manifest_only	Rewrites manifests only. Snapshots are not expired.

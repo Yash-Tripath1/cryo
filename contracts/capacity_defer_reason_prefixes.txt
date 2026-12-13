@@ -1,0 +1,3 @@
+metastore_capacity:
+native_cluster_capacity
+fleet_admission_rate_cap

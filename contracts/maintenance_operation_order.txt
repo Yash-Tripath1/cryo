@@ -1,0 +1,10 @@
+convert_equality_deletes
+convert_deletes
+rewrite_position_deletes
+migrate_partition_spec
+optimize
+compute_statistics
+optimize_manifests
+expire_data
+expire_snapshots
+remove_orphan_files

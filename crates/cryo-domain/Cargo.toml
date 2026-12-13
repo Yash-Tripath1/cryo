@@ -1,0 +1,10 @@
+[package]
+name = "cryo-domain"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Rust domain contracts for the Cryo Iceberg maintenance platform."
+
+[lints.rust]
+unsafe_code = "forbid"
