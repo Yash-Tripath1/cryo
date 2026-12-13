@@ -141,6 +141,8 @@ Makefile targets that invoke the above against the datalake compose file:
 | [`start-local.sh`](../start-local.sh) | Starts datalake + observability Docker stacks; Cryo app on host (see `START_DATALAKE`, `START_OBSERVABILITY`, `DOCKER_DATALAKE_*` env vars) | `gate` (datalake/obs sections only) |
 | [`requirements.txt`](../requirements.txt) | JupyterLab / PySpark / PyIceberg exploration deps (not backend `pyproject` prod install) | `gate` |
 | [`Pipfile`](../Pipfile) | Mirror of `requirements.txt` for `pipenv` users (not used in backend prod install) | `gate` |
+| [`scripts/local_go_scan_memory.py`](../scripts/local_go_scan_memory.py) | Compare Go and PyIceberg scan wall/CPU/RSS; persists scan results, so use an isolated local DB and non-production catalog | `gate` |
+| [`scripts/monitor_scan_memory.sh`](../scripts/monitor_scan_memory.sh) | Live local scanner process/RSS and scan-run monitor | `gate` |
 | [`notebooks/iceberg_local_demo.ipynb`](../notebooks/iceberg_local_demo.ipynb) | Interactive local Iceberg demo | `gate` |
 
 ---

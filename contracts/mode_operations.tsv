@@ -1,0 +1,4 @@
+light	expire_data,expire_snapshots
+standard	convert_equality_deletes,convert_deletes,rewrite_position_deletes,optimize,compute_statistics,expire_data,expire_snapshots
+deep	convert_equality_deletes,convert_deletes,rewrite_position_deletes,optimize,compute_statistics,optimize_manifests,expire_data,expire_snapshots,remove_orphan_files
+manifest_only	optimize_manifests

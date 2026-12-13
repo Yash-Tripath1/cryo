@@ -192,6 +192,22 @@ jobs:
       - name: Verify configuration reference documentation
         run: python -m cryo.capabilities.generate_config_reference --check
 
+  rust-domain:
+    name: Rust domain contracts
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.85.0
+          components: rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Test Rust workspace
+        run: cargo test --workspace --locked
+
   typecheck:
     name: Type Check
     needs: [changes]

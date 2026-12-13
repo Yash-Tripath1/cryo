@@ -596,12 +596,20 @@ contribution.
 
 ## Tech stack
 
-Three trees: Python `cryo/`, Go `engine-go/` (the native compactor) and TypeScript `web/`.
+The current production runtime has three trees: Python `cryo/`, Go `engine-go/` (the native
+compactor), and TypeScript `web/`. The new `crates/cryo-domain/` workspace slice is contract code;
+it is not a production service yet.
 
-**Engines in this repo.** The Python control plane (`cryo/`) scans, grades, plans and admits all
-work, and runs it on Cryo-managed Spark on Kubernetes or the Trino and Spark you already have (all GA). The Go native compactor
-(`engine-go/`) is beta, opt-in per destination (`engine_impl=go`) and not the default. Flink is
-config generation only. There is no Rust engine: Cryo's native path is the Go binary.
+**Rust performance direction.** Rust will be used selectively for CPU- or memory-bound hotspots
+only when representative benchmarks show an end-to-end win. The current UI, API, and control plane
+stay in their existing languages unless measurements justify a change. The Rust domain crate is
+contract scaffolding, not a shipped service. See the [Rust adoption RFC](./rfc/rust-runtime-migration.md).
+
+**Engines in this repo today.** The Python control plane (`cryo/`) scans, grades, plans and admits
+all work, and runs it on Cryo-managed Spark on Kubernetes or the Trino and Spark you already have
+(all GA). The Go native compactor (`engine-go/`) is beta, opt-in per destination (`engine_impl=go`)
+and not the default. Flink is config generation only. No Rust execution engine is shipped yet; the
+current native path is the Go binary.
 
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2.0 + Alembic (PostgreSQL + pgvector), PyIceberg,
   trino-python-client, boto3 (EMR Serverless), Redis, structlog.

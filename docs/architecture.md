@@ -1,9 +1,14 @@
 # Architecture
 
-> Last reconciled: 2026-07-05, against `main` @ the July hardening pass. Sources (merged into
-> this doc): `architecture.md` (the architecture decision + AI strategy),
-> `architecture.md` (component layering), `architecture.md` (migration policy),
-> `docs/README.md` (the directory tour).
+> **Performance direction (2026-12-13):** use Rust selectively for CPU- or memory-bound hot paths
+> only when representative benchmarks prove a meaningful end-to-end win. This supersedes the prior
+> full-runtime rewrite direction: the UI, API, and I/O-bound control plane are not Rust targets by
+> default. The current Python/Go/TypeScript system remains authoritative. See
+> [`rfc/rust-runtime-migration.md`](../rfc/rust-runtime-migration.md).
+>
+> Component architecture baseline last audited: 2026-07-05. Rust adoption direction reconciled:
+> 2026-12-13. Sources (merged into this doc): the architecture decision + AI strategy, component
+> layering, migration policy, and `docs/README.md` (the directory tour).
 
 ## Part 1 — The architecture decision
 
@@ -27,9 +32,9 @@
 
 ### 1.2 What we ARE doing: the current shape, plus one new event fast-path
 
-Keep everything that exists today: FastAPI, Postgres (SQLAlchemy/Alembic), Redis, the
-Scanner → Planner → Governor → Scheduler → Worker pipeline, the Trino and Spark/EMR engines, K8s +
-Helm deployment. This is not a compromise — it is independently validated by the two most relevant
+Keep the existing runtime: FastAPI, Postgres (SQLAlchemy/Alembic), Redis, the Scanner → Planner →
+Governor → Scheduler → Worker pipeline, Trino and Spark/EMR execution, the opt-in Go native
+compactor, and K8s + Helm deployment. This is not a compromise — it is independently validated by the two most relevant
 pieces of real prior art:
 
 - **LinkedIn OpenHouse** (github.com/linkedin/openhouse) is REST microservices + Postgres-backed
@@ -86,12 +91,13 @@ to *external*, third-party-operated catalogs (REST/HMS/Glue) — polling hot tab
 practical option there, since the Iceberg REST Catalog spec has no standardized commit-webhook
 mechanism yet.
 
-### 1.3 Execution engines (recap — no change to earlier guidance)
+### 1.3 Execution engines (current and benchmark-gated)
 
-Trino and Spark/EMR stay primary; finish P2 and P6 first (see `research-and-roadmap.md` Part 1 §0/1). A
-scoped Rust/DataFusion compaction component is legitimate longer-term — Netflix itself moved this
-direction once JVM overhead was empirically their bottleneck — but only once profiling on the
-finished Python/Trino/Spark path actually justifies it, not speculatively.
+Trino, Spark/EMR, and the opt-in Go native compactor remain the supported execution paths. A Rust or
+DataFusion implementation is not a committed engine target. Consider one only if representative
+profiles identify a material CPU- or memory-bound bottleneck and the benchmark protocol in the
+[Rust adoption RFC](../rfc/rust-runtime-migration.md) shows an end-to-end benefit. Published results
+from other projects are context, not Cryo performance evidence.
 
 ### 1.4 Concrete stack decisions (committed, not optional)
 
@@ -102,87 +108,29 @@ finished Python/Trino/Spark path actually justifies it, not speculatively.
 | Event bus | **Redis Streams + consumer groups** (new use of an existing dependency) | Avoids adding Kafka/SQS-equivalent infra before there's proven need at Cryo's current scale. |
 | Fast-path trigger | New `cryo/events/watcher.py` polling hot tables' `current-snapshot-id` | Matches Netflix's event-driven Autotune pattern within the constraints of an external, third-party catalog. |
 | Slow-path trigger | Existing scanner CronJob (unchanged) | Reliability backstop, matches OpenHouse/Amoro/Floe's proven baseline. |
-| Execution | Trino + Spark/EMR (unchanged); optional future scoped Rust/DataFusion component | See 1.3. |
+| Execution | Trino + Spark/EMR; opt-in Go native compactor. Rust candidates must pass representative profiling and the RFC gates. | See 1.3. |
 | Deployment | K8s + Helm (unchanged) | Already correct. |
 | AI/agent serving | New lightweight `cryo-mcp` process (Python, official `mcp` SDK), calling into the existing FastAPI/DB, not a new stack | See Part 2. |
 
-### 1.5 The execution-engine layer: build a native Rust engine AND stay interoperable
+### 1.5 Rust adoption: measure before prototyping
 
-> **Status (2026-07): experimental, not production-ready.** `EngineType.NATIVE` is disabled by
-> default (`CRYO_NATIVE_ENGINE_ENABLED=false`). The OPTIMIZE execution path is not implemented;
-> use Trino or Spark for compaction until cryo-native is CI-tested on every release.
+Rust is an optional implementation tool for a specific, measured CPU- or memory-bound hot path; it is
+not a repository-wide target or a committed engine roadmap. Keep the current implementation
+production-authoritative while evaluating any candidate. In particular, the UI remains React and
+TypeScript, the API/control plane remains Python, and the opt-in native Iceberg writer remains Go.
 
-**Decision: build a native Rust/DataFusion engine (`cryo-engine`) as a first-class peer to Trino
-and Spark — not a replacement, and not a fallback.** All three sit behind the
-`MaintenanceEngine` Protocol that already exists at `cryo/engines/base.py`
-(`probe_capacity`/`render`/`execute`/`session_setup`), which the Planner is already written
-against in an engine-agnostic way. This *is* the interoperability architecture — it already
-exists in the codebase, it just needs a third implementation alongside `engines/trino/` and
-`engines/spark/`.
+Do not infer Cryo performance from another project's benchmarks or from language choice alone. First
+profile representative Cryo inputs and services, then compare equivalent implementations under
+controlled data, resource, concurrency, and cache conditions. Measure both the suspected hot path
+and end-to-end wall time or compute cost; verify output correctness, SLOs, object-store traffic, and
+a safe rollback path. The proposed minimum adoption gate and full protocol are in the
+[Rust adoption RFC](../rfc/rust-runtime-migration.md). If no candidate clears that gate, retain or
+optimize the existing implementation rather than porting it.
 
-> **Update (2026-07-07):** the `cryo-engine` Rust crate was removed from this repo. Native
-> engine support is currently disabled and unused; the scaffold path above is preserved here for
-> reference. The platform works end-to-end today on Trino and Spark/EMR.
-
-**Two small, backward-compatible changes make the existing interface fit a non-SQL engine:**
-- `RenderedStatement` currently carries `sql: str`, which is SQL-shaped. Add an optional
-  `payload: dict[str, object]` alongside it — Trino/Spark keep using `sql`; the native engine
-  renders a structured operation descriptor into `payload` instead of query text. Nothing about
-  Trino/Spark changes.
-- `probe_capacity()` for the native engine reports local worker slot/CPU/memory capacity instead
-  of a cluster's query-queue depth — same method signature, different capacity signal.
-
-**Why native-first, not native-as-fallback:** This isn't speculative — it's what LakeOps built as
-their entire commercial product, and what Netflix built internally specifically because JVM/Spark
-overhead was their actual measured bottleneck for compaction. A single static binary running
-DataFusion + iceberg-rust genuinely outperforms spinning up a JVM/Spark job for the common case —
-most datalakes' long tail is small-to-medium tables. It's also a real adoption differentiator: an org
-with no existing Trino/Spark footprint gets working maintenance with zero cluster to stand up.
-
-**Why Trino/Spark stay first-class, not "legacy support":** this is the actual interoperability
-requirement — orgs with an existing Trino/Spark investment (sunk cost, ops muscle, an established
-security/network perimeter) want maintenance routed through infrastructure they already run and
-trust, not a new execution path forced on them. This is already the shape of Cryo's
-preset/rule-based engine routing (e.g. "tables > 100GB → Spark"); the same rule engine just gains
-a third target, `cryo-native`.
-
-**The distribution answer — reuse Cryo's own chunking instead of fighting DataFusion's single-node
-model.** The natural objection: "DataFusion is single-node — how does it handle petabyte tables
-the way a Spark cluster does?" It doesn't need to, because Cryo already solves distribution one
-layer up. `planner/chunking.py::greedy_pack` already breaks a table's maintenance into
-independent, GB-budgeted, partition-aware chunks specifically so they parallelize across the
-Worker pool under Governor admission control. Today those chunks become separate Trino/Spark
-statements on separate workers; the same chunks give the native engine "distributed" scale for
-free — each chunk is one `cryo-engine` subprocess invocation dispatched to a worker, running fully
-in parallel with other chunks. DataFusion only ever needs to be fast *within one chunk*, which is
-exactly its proven strength (vectorized, Arrow-native, no GC). Petabyte scale becomes "run more
-chunks across more Worker replicas" — a problem the Governor already solves — not a problem the
-query engine has to solve alone.
-
-**Process boundary and protocol (v1: subprocess, not gRPC).** `cryo-engine` is a single static Rust
-binary; the Worker invokes it per chunk with a JSON operation descriptor on stdin, gets a JSON
-result on stdout/exit code, and — to feed the existing live-run console — tails JSONL progress
-lines the binary writes as it works (files rewritten so far, bytes processed), republished over
-the same WebSocket the Trino/Spark paths already use. No new infrastructure dependency, and a
-native-engine crash can't take down the Worker process. Revisit gRPC only if `cryo-engine` ever
-needs to run as a remote, shared service rather than a local subprocess next to each Worker (e.g.
-a future multi-tenant deployment mode) — not needed now.
-
-**Interoperability guarantee: golden-test parity across all three engines.** Trino and Spark
-renderers already have golden tests. Extend the same pattern: one `MaintenancePlan`
-fixture, rendered/executed through Trino, Spark, and the native engine, asserted to produce
-equivalent results (file counts, bytes reclaimed) on the same seeded fixtures. This is what
-actually proves "swap in your own engine or use ours," not just a claim about the architecture.
-
-**Scope of the native engine (v1) — same four operations Trino/Spark already support, no scope
-creep:** `rewrite_data_files` (binpack + sort), `expire_snapshots`, `remove_orphan_files`,
-`rewrite_manifests`, via `iceberg-rust` + DataFusion + `object_store` (S3/GCS/Azure), in a new
-`cryo/engines/native/` adapter mirroring the shape of `engines/trino/` and `engines/spark/`.
-
-**Sequencing:** build `cryo/engines/native/` in parallel with finishing Trino execution (P2),
-using Trino's `render`/`execute` implementation as the reference for "done" against the
-`MaintenanceEngine` Protocol — don't block one on the other. Both converge on the same golden-test
-fixtures.
+**Retired proposal:** an earlier version of this architecture proposed a first-class Rust/DataFusion
+engine; that proposal is superseded by the benchmark-led policy above. The historical Rust execution
+engine scaffold was removed on 2026-10-26. The current `cryo-domain` crate is contract scaffolding,
+not a Rust Iceberg writer, and no Rust write path is production-ready.
 
 ---
 
@@ -534,8 +482,8 @@ Destinations answer where maintenance executes. Engines in `cryo/engines/`:
 
 - `cryo/engines/trino/` — Trino client, live load probe, statement execution.
 - `cryo/engines/spark/` — Spark SQL renderer + EMR execution adapter.
-- `cryo/engines/native/` — adapter for the `cryo-engine-go` subprocess. The Rust crates this
-  section describes were removed on 2026-10-26.
+- `cryo/engines/native/` — adapter for the `cryo-engine-go` subprocess; the historical Rust
+  execution-engine crates were removed on 2026-10-26. No Rust engine is shipped.
 - `cryo/engines/flink/` — Flink table-maintenance config emitter (team-operated, not Cryo-executed).
 
 Sources and destinations are intentionally separate. A table can be discovered from one source and

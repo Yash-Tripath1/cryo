@@ -1,4 +1,4 @@
-.PHONY: install demo lint format typecheck test unittest baseline capabilities-docs capabilities-docs-check config-reference config-reference-check cryobench-fixture cryobench-v2 cryobench-v2-check migrate migrate-local api scan scanner worker governor scheduler report-scheduler daily-report shared-s3-anomalies shared-s3-anomalies-notify up up-cryo up-datalake down ps logs seed seed-docker seed-fragmented seed-hms-fixtures seed-hms-fixtures-docker seed-native-fixtures seed-native-compaction-fixtures seed-native-compaction-perf-fixture test-hms-integration test-native-e2e test-native-e2e-go test-native-e2e-local test-native-e2e-local-go test-native-compaction-e2e test-native-compaction-e2e-go test-native-compaction-e2e-local test-native-compaction-e2e-local-go test-native-compaction-perf test-native-compaction-perf-go test-native-compaction-throughput-go validate-dense-compaction-memory build-engine-go build-engine-go-linux build-seed-native-fixtures test-engine-go smoke-hms-trino smoke-file-counts smoke-compact spark-shell load-test-data load-test-data-docker web-install web-dev web-build web-test web-quality web-axe web-impeccable web-demo-loop web-visual web-gen docs docs-preview start-local stop-local status-local
+.PHONY: install demo lint format typecheck test unittest baseline capabilities-docs capabilities-docs-check config-reference config-reference-check cryobench-fixture cryobench-v2 cryobench-v2-check migrate migrate-local api scan scanner worker governor scheduler report-scheduler daily-report shared-s3-anomalies shared-s3-anomalies-notify up up-cryo up-datalake down ps logs seed seed-docker seed-fragmented seed-hms-fixtures seed-hms-fixtures-docker seed-native-fixtures seed-native-compaction-fixtures seed-native-compaction-perf-fixture test-hms-integration test-native-e2e test-native-e2e-go test-native-e2e-local test-native-e2e-local-go test-native-compaction-e2e test-native-compaction-e2e-go test-native-compaction-e2e-local test-native-compaction-e2e-local-go test-native-compaction-perf test-native-compaction-perf-go test-native-compaction-throughput-go validate-dense-compaction-memory build-engine-go build-engine-go-linux build-seed-native-fixtures test-engine-go rust-test smoke-hms-trino smoke-file-counts smoke-compact spark-shell load-test-data load-test-data-docker web-install web-dev web-build web-test web-quality web-axe web-impeccable web-demo-loop web-visual web-gen docs docs-preview start-local stop-local status-local
 
 PYTHON ?= python3.12
 TRINO_VERSION ?= 480
@@ -184,6 +184,10 @@ build-engine-go:
 
 test-engine-go:
 	cd engine-go && CGO_ENABLED=0 go test ./...
+
+rust-test:
+	cargo fmt --all -- --check
+	cargo test --workspace --locked
 
 test-native-e2e-go: build-engine-go
 	CRYO_REST_URI=$${CRYO_REST_URI:-http://localhost:8181} \

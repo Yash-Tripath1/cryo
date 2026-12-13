@@ -9,8 +9,14 @@ changes. For *how* Cryo is built, read `docs/design/hld.md` and `docs/design/lld
 
 **Cryo** — a self-hosted **Apache Iceberg maintenance & health platform**. It consolidates Iceberg
 table maintenance (compaction/optimize, snapshot expiry, orphan-file removal, manifest rewrite),
-datalake health/observability, and ad-hoc maintenance behind a Python backend + React UI, deployable to
-Kubernetes. It replaces a set of Airflow DAGs + dbt macros (see `docs/design/hld.md` §9 for the mapping).
+datalake health/observability, and ad-hoc maintenance. The current production runtime is a Python
+backend + React/TypeScript UI with a Go native compactor, deployable to Kubernetes.
+
+**Performance direction (2026-12-13):** use Rust selectively for CPU- or memory-bound hotspots
+only when representative benchmarks prove a meaningful end-to-end win. Do not port the UI, API, or
+I/O-bound control plane just for language consistency. The current Python/Go/TypeScript paths remain
+the production source of truth unless an individual Rust slice passes benchmark and correctness
+gates. See [`rfc/rust-runtime-migration.md`](./rfc/rust-runtime-migration.md).
 
 **Hard requirements (do not violate):**
 - **No Airflow.** Scheduling/orchestration lives in the platform (`scheduler/` + `governor/`).
@@ -37,6 +43,8 @@ Kubernetes. It replaces a set of Airflow DAGs + dbt macros (see `docs/design/hld
 7. [`docs/LOCAL_DEV_ONLY_INVENTORY.md`](./docs/LOCAL_DEV_ONLY_INVENTORY.md) — ad-hoc local datalake
    components that must not ship to prod; **update in the same PR** when adding new dev-only scripts
    or compose services.
+8. [`rfc/rust-runtime-migration.md`](./rfc/rust-runtime-migration.md) — selective, benchmark-led
+   Rust adoption policy, compatibility boundaries, and correctness/performance gates.
 
 When in doubt about maintenance semantics, match the planner and engine contracts in `docs/design/lld.md`.
 
@@ -59,14 +67,26 @@ See `docs/design/lld.md` §1 for the full tree. Quick map:
 | Reporting | `cryo/reporting/` | HTML/email/Slack + alerts. |
 | API | `cryo/api/` | FastAPI app + routers. |
 | Queue/locks | `cryo/queue/` | Redis queue + leader/per-table locks. |
-| Frontend | `web/` | React + TS + Vite + Radix UI + Tailwind + Recharts + TanStack. |
-| Deploy | `deploy/helm/cryo/` | Helm chart per service. |
+| Frontend | `web/` | React + TS + Vite; keep unless profiling proves a user-visible browser bottleneck. |
+| Rust optimization workspace | `Cargo.toml`, `crates/` | Benchmark-gated experiments; `cryo-domain` is contract scaffolding, not a production service. |
+| Deploy | `deploy/helm/cryo/` | Helm chart per service; keep runtime cutover/rollback explicit. |
 
 ---
 
 ## 4. Conventions
 
-### Python (backend)
+### Rust optimization code
+- Add Rust runtime code only for a measured CPU/memory hotspot with a repeatable end-to-end benefit;
+  do not translate ordinary business logic, the UI, or I/O-bound routes solely for language consistency.
+- Keep prototypes narrow and typed. Preserve outputs and safety behavior; use the current
+  implementation as the oracle and retain a rollback path. Unsupported Iceberg writes must fail
+  closed, never report apparent success or silently widen predicates.
+- `rust-toolchain.toml` pins the compiler. Run `make rust-test`, parity tests, and the benchmark
+  evidence required by `rfc/rust-runtime-migration.md` before proposing production routing.
+- `contracts/` contains shared fixtures. The existing `cryo-domain` crate is not a production
+  runtime and is not itself a performance claim.
+
+### Python backend (current control plane)
 - Python **3.12**, fully type-hinted; `from __future__ import annotations` where useful.
 - Tooling: **ruff** (lint+format), **mypy** (strict-ish), **pytest**. Run before finishing (see §6).
 - FastAPI + Pydantic v2; SQLAlchemy 2.0 style; async where it pays (API, governor loops); the
@@ -85,7 +105,7 @@ See `docs/design/lld.md` §1 for the full tree. Quick map:
 - Partition predicate math (epoch-day/month/year) must match the dbt macro exactly — there are
   parity tests; keep them green.
 
-### Frontend
+### Frontend (current React/TypeScript UI)
 - TypeScript strict; functional components + hooks; TanStack Query for data; types generated from
   the backend OpenAPI schema (don't hand-write API types).
 - Reuse `web/src/components/ui/` Radix primitives and the shared TanStack `DataTable`; do not add
@@ -125,9 +145,11 @@ When touching scanner/planner/governor/engines, keep all of these (ported from t
  `contended_chunk_size_gb` (this narrows the small-table bypass for them only). See
  `docs/design/lld.md` §9.2.
 - Correct op order: `convert_equality_deletes → convert_deletes → rewrite_position_deletes → optimize → compute_statistics →
- optimize_manifests → expire_data → expire_snapshots → remove_orphan_files`. Compact first, clean up after, so a
- single run reclaims the space its own compaction freed. `cryo/planner/guardrails.py::CORRECT_ORDER`
- is the only definition; `web/src/lib/operationOrder.ts` mirrors it.
+  optimize_manifests → expire_data → expire_snapshots → remove_orphan_files`. Compact first, clean up after, so a
+  single run reclaims the space its own compaction freed. `cryo/planner/guardrails.py::CORRECT_ORDER`
+  remains the production authority; `web/src/lib/operationOrder.ts` mirrors it. Any experimental
+  Rust implementation must also match `contracts/maintenance_operation_order.txt` and its parity
+  tests, and may not take production ownership without clearing the benchmark and safety gates.
 - **A–F health grade** + score deductions (WARN −8 / CRIT −20) and **S3 cost** heuristic, unchanged.
 - **Audit every action** (table, action, status, detail, engine, duration).
 - Trino writer target configured at the Iceberg catalog level (`iceberg.target-max-file-size`);
@@ -161,12 +183,15 @@ make worker             # run a worker
 make governor           # run the governor
 make scheduler          # run the scheduler
 
+# Rust performance experiments
+make rust-test          # cargo fmt check + Rust workspace tests
+
 # Quality (run before finishing any change)
 make lint               # ruff check + ruff format --check
 make typecheck          # mypy
 make test               # pytest (unit + parity); add -k for a subset
 
-# Frontend
+# Frontend (current React/TypeScript UI)
 cd web && npm install && npm run dev      # Vite dev server
 cd web && npm run build && npm run test
 ```
@@ -177,8 +202,10 @@ Use the specialized editor tools for files; reserve the shell for git/build/test
 
 ## 7. Definition of done (per change)
 1. Code matches `docs/design/lld.md` contracts and the parity checklist (§5).
-2. `make lint && make typecheck && make test` pass; new logic has tests (planner/renderers = golden
-   + parity tests).
+2. For Rust experiments, `make rust-test` and corresponding parity tests pass; production runtime
+   candidates also include repeatable benchmark evidence meeting the adoption gate in the RFC. For
+   Python changes, `make lint && make typecheck && make test` pass. New logic has tests
+   (planner/renderers = golden + parity tests).
 3. New SQL paths covered for **both** engines if applicable.
 4. Migrations included for schema changes; API changes reflected in OpenAPI (frontend types regen).
 5. Docs updated (`docs/` as the persistent project brain, and
